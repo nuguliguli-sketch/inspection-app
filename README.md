@@ -55,6 +55,7 @@ npm test           # 자동 시험(Vitest)
 npm run build      # dist/ 에 배포용 파일
 npm run preview    # http://127.0.0.1:5181 (배포용 미리보기)
 node scripts/offline-check.mjs   # 미리보기를 켠 뒤: 실제 Edge로 오프라인 다시 열기 확인
+node scripts/live-smoke.mjs      # 배포 주소로 휴대폰→PC 전체 흐름(실제 Edge, 가짜 마이크)
 ```
 
 - 구조·규칙·검증 방법은 `AGENTS.md`, 진행 상황은 `HANDOFF.md`, 설계와 사장님 결정은 `docs/설계안.md`.
