@@ -1,0 +1,234 @@
+/** 처음 화면: 점검 목록, 새 점검 만들기, 점검 파일 열기. */
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { inAppBrowserName, isIos, isStandalone, requestPersistentStorage, storageEstimate } from '../lib/browser';
+import { createProject, deleteProject, listProjects, onDbChange, summarizeProject, type ProjectSummary } from '../lib/db';
+import { formatBytes, formatDate, formatDateTime, todayIso } from '../lib/naming';
+import { importProjectPackage } from '../lib/pkg';
+import type { Project } from '../lib/types';
+import { go } from '../hooks';
+import { BottomSheet, Logo, confirmDialog, runBusy, toast } from './ui';
+
+interface Row {
+  project: Project;
+  summary: ProjectSummary;
+}
+
+export function Home(props: { updateReady: boolean; onUpdate(): void }) {
+  const [rows, setRows] = useState<Row[] | null>(null);
+  const [creating, setCreating] = useState(false);
+  const [usage, setUsage] = useState<{ usage: number; quota: number } | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const load = async () => {
+    const ps = await listProjects();
+    setRows(await Promise.all(ps.map(async (project) => ({ project, summary: await summarizeProject(project.id) }))));
+    setUsage(await storageEstimate());
+  };
+  useEffect(() => {
+    load();
+    return onDbChange(() => load());
+  }, []);
+
+  const onImport = async (e: Event) => {
+    const input = e.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';
+    if (!file) return;
+    await requestPersistentStorage();
+    const res = await runBusy('점검 파일 여는 중', (progress) => importProjectPackage(file, (d, t) => progress('점검 파일 여는 중', d, t)));
+    if (!res) return;
+    const parts = [`핀 ${res.added.pins}개`, `사진 ${res.added.photos}장`, `녹음 ${res.added.audios}개`];
+    const head = res.merged ? `「${res.projectName}」 점검에 합쳤어요 — 새 ${parts.join(', ')}` : `「${res.projectName}」 점검을 열었어요 — ${parts.join(', ')}`;
+    const renum = res.renumbered ? `. 다른 기기와 번호가 겹친 핀 ${res.renumbered}개는 그 층 맨 뒤 번호로 옮겼어요` : '';
+    const miss = res.missingInPackage ? `. 보낸 휴대폰에서 읽지 못해 빠진 파일이 ${res.missingInPackage}개 있어요` : '';
+    toast(head + renum + miss, !!res.missingInPackage);
+    go(`/p/${res.projectId}/office`);
+  };
+
+  const ios = isIos() && !isStandalone();
+  const inApp = inAppBrowserName();
+  const pending = rows?.filter((r) => r.summary.pins > 0 && r.project.updatedAt > (r.project.lastExportedAt ?? 0)) ?? [];
+
+  return (
+    <div class="page">
+      <header class="topbar" style="padding-left:0;padding-right:0">
+        <Logo />
+      </header>
+      {props.updateReady && (
+        <div class="update-bar" role="status">
+          <span>새 버전이 있어요.</span>
+          <button class="btn btn-secondary btn-sm" type="button" onClick={props.onUpdate}>
+            새 버전으로 다시 열기
+          </button>
+        </div>
+      )}
+      <h1>점검 기록</h1>
+      <p class="lead">도면 위에 핀을 찍고 사진·메모·녹음을 남겨요. 기록은 이 기기 안에만 저장돼요.</p>
+      {inApp ? (
+        <p class="notice" style="margin-bottom:16px">
+          지금은 {inApp} 안의 브라우저예요. 여기서 남긴 기록은 크롬·사파리에서 보이지 않고 지워질 수 있어요. 오른쪽 위(또는 아래) 메뉴에서 「다른 브라우저로 열기」를 눌러 주세요.
+        </p>
+      ) : (
+        ios && (
+          <p class="notice" style="margin-bottom:16px">
+            아이폰은 사파리 아래 공유 단추 → 「홈 화면에 추가」로 설치해서 써 주세요. 그래야 기록이 지워지지 않아요.
+          </p>
+        )
+      )}
+      {pending.length > 0 && (
+        <div class="box" style="margin-bottom:16px">
+          <p>
+            <strong>PC로 보낼 파일을 아직 만들지 않은 점검이 {pending.length}건 있어요.</strong> 앱에서 찍은 사진은 갤러리에 따로 저장되지 않으니, 현장이 끝나면
+            꼭 「PC로 보내기」를 해 주세요.
+          </p>
+        </div>
+      )}
+      <hr class="rule" />
+      {rows === null ? (
+        <p class="empty">불러오는 중…</p>
+      ) : rows.length === 0 ? (
+        <p class="empty">아직 점검이 없어요. 「새 점검 만들기」로 시작하세요.</p>
+      ) : (
+        <ul class="list">
+          {rows.map(({ project, summary }) => {
+            const unsent = summary.pins > 0 && project.updatedAt > (project.lastExportedAt ?? 0);
+            return (
+              <li key={project.id}>
+                <button class="row-btn" type="button" onClick={() => go(`/p/${project.id}`)}>
+                  <span class="main">
+                    <span class="name">{project.name}</span>
+                    <span class="sub num">
+                      {formatDate(project.date)} · 층 {summary.sheets} · 핀 {summary.pins} · 사진 {summary.photos}장 · {formatBytes(summary.bytes)}
+                    </span>
+                    {unsent ? (
+                      <span class="status">PC로 보낼 파일을 아직 안 만든 기록 있음</span>
+                    ) : project.lastExportedAt ? (
+                      <span class="sub">PC로 보낼 파일 만든 때 {formatDateTime(project.lastExportedAt)}</span>
+                    ) : null}
+                  </span>
+                  <span class="go">열기 ›</span>
+                </button>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      <div style="margin-top:24px" class="btn-row">
+        <button class="btn btn-secondary" type="button" onClick={() => fileRef.current?.click()}>
+          점검 파일 열기
+        </button>
+      </div>
+      <p class="field-note">휴대폰에서 「PC로 보내기」로 만든 zip 파일을 고르면 이 기기에서 기록을 보고 내려받을 수 있어요.</p>
+      <input ref={fileRef} type="file" accept=".zip,application/zip,application/x-zip-compressed" hidden onChange={onImport} data-testid="import-input" />
+      {usage && rows && rows.length > 0 && usage.usage > 0 && (
+        <p class="cap" style="margin-top:24px">
+          이 기기에 저장된 기록 {formatBytes(usage.usage)}
+          {usage.quota ? ` (쓸 수 있는 공간 약 ${formatBytes(usage.quota)})` : ''}
+        </p>
+      )}
+      {rows && rows.length > 0 && <ManageList rows={rows} />}
+
+      <div class="bottombar">
+        <div class="inner">
+          <button class="btn btn-primary" type="button" onClick={() => setCreating(true)}>
+            새 점검 만들기
+          </button>
+        </div>
+      </div>
+      {creating && <CreateSheet onClose={() => setCreating(false)} />}
+    </div>
+  );
+}
+
+function ManageList({ rows }: { rows: Row[] }) {
+  const [open, setOpen] = useState(false);
+  if (!open)
+    return (
+      <button class="link" type="button" onClick={() => setOpen(true)}>
+        이 기기에서 점검 지우기
+      </button>
+    );
+  return (
+    <div style="margin-top:16px">
+      <h2>이 기기에서 지우기</h2>
+      <p class="small muted">PC로 보낸 뒤 휴대폰 공간을 비울 때 써요. 지우면 되돌릴 수 없어요.</p>
+      <ul class="list">
+        {rows.map(({ project, summary }) => (
+          <li key={project.id} style="display:flex;align-items:center;gap:12px;padding:8px 0">
+            <span style="flex:1">
+              {project.name} <span class="cap">{formatDate(project.date)}</span>
+            </span>
+            <button
+              class="btn btn-danger btn-sm"
+              type="button"
+              onClick={async () => {
+                const changed = project.updatedAt > (project.lastExportedAt ?? 0);
+                const lastFile = project.lastExportedAt ? `마지막으로 파일을 만든 때: ${formatDateTime(project.lastExportedAt)}.` : '아직 PC로 보낼 파일을 만든 적이 없어요.';
+                const ok = await confirmDialog({
+                  title: `「${project.name}」 점검을 이 기기에서 지울까요?`,
+                  message: `${changed && summary.pins > 0 ? '파일로 만든 뒤 바뀐 기록이 있어요! ' : ''}${lastFile} 사진 ${summary.photos}장·녹음 ${summary.audios}개를 포함한 기록이 모두 지워지고 되돌릴 수 없어요.`,
+                  requireCheck: `PC에서 이 점검 파일을 열어 사진 ${summary.photos}장이 모두 있는 것을 확인했어요.`,
+                  confirmLabel: '이 기기에서 지우기',
+                  danger: true,
+                });
+                if (ok) {
+                  await deleteProject(project.id);
+                  toast('지웠어요');
+                }
+              }}
+            >
+              지우기
+            </button>
+          </li>
+        ))}
+      </ul>
+      <button class="link" type="button" onClick={() => setOpen(false)}>
+        접기
+      </button>
+    </div>
+  );
+}
+
+function CreateSheet(props: { onClose(): void }) {
+  const [name, setName] = useState('');
+  const [date, setDate] = useState(todayIso());
+  const [error, setError] = useState('');
+  const submit = async (e: Event) => {
+    e.preventDefault();
+    if (!name.trim()) {
+      setError('건물 이름을 적어 주세요.');
+      return;
+    }
+    requestPersistentStorage();
+    const p = await createProject(name, date || todayIso());
+    props.onClose();
+    go(`/p/${p.id}/sheets`);
+  };
+  return (
+    <BottomSheet title="새 점검 만들기" onClose={props.onClose} closeLabel="그만두기">
+      <form onSubmit={submit}>
+        <label class="field">
+          <span>건물 이름</span>
+          <input
+            class="input"
+            value={name}
+            placeholder="예: 한빛빌딩"
+            autoFocus
+            onInput={(e) => {
+              setName(e.currentTarget.value);
+              setError('');
+            }}
+          />
+        </label>
+        {error && <p class="field-error">{error}</p>}
+        <label class="field">
+          <span>점검일</span>
+          <input class="input" type="date" value={date} onInput={(e) => setDate(e.currentTarget.value)} />
+        </label>
+        <button class="btn btn-primary btn-block" style="margin-top:24px" type="submit">
+          만들고 도면 넣기
+        </button>
+      </form>
+    </BottomSheet>
+  );
+}

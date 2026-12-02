@@ -1,0 +1,300 @@
+/** 현장 화면: 층 탭 → 도면(확대·축소) → 「핀 찍기」 → 핀 기록. */
+import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
+import { blobUrl } from '../lib/browser';
+import { deletePin, newId, putPin, updatePin } from '../lib/db';
+import { nextPinNumber } from '../lib/numbering';
+import type { Pin, ProjectData } from '../lib/types';
+import { go } from '../hooks';
+import { PinRecord } from './PinRecord';
+import { PlanViewer } from './PlanViewer';
+import { BottomSheet, confirmDialog, toast } from './ui';
+
+type Mode = { kind: 'view' } | { kind: 'place' } | { kind: 'move'; pinId: string } | { kind: 'list' } | { kind: 'menu' };
+
+export function FieldView(props: { data: ProjectData; sheetParam: string | null; pinParam: string | null }) {
+  const { data } = props;
+  const { project, sheets, pins, photos, audios } = data;
+  const sheet = sheets.find((s) => s.id === props.sheetParam) ?? sheets[0];
+  const [mode, setMode] = useState<Mode>({ kind: 'view' });
+  const [openPinId, setOpenPinId] = useState<string | null>(props.pinParam);
+  const [focus, setFocus] = useState<{ id: string; nonce: number } | null>(null);
+  const stopRef = useRef<() => Promise<void>>(async () => {});
+  const [recBusy, setRecBusy] = useState(false);
+  // 빠르게 두 번 톡 해도 핀이 하나만 생기게
+  const placingBusy = useRef(false);
+
+  useEffect(() => {
+    setOpenPinId(props.pinParam);
+  }, [props.pinParam]);
+
+  const photoCount = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const p of photos) m.set(p.pinId, (m.get(p.pinId) ?? 0) + 1);
+    return m;
+  }, [photos]);
+
+  const sheetPins = useMemo(() => (sheet ? pins.filter((p) => p.sheetId === sheet.id) : []), [pins, sheet?.id]);
+  const openPin = pins.find((p) => p.id === openPinId) ?? null;
+  const locationSuggestions = useMemo(
+    () => Array.from(new Set(pins.map((p) => p.location.trim()).filter(Boolean))).sort((a, b) => a.localeCompare(b, 'ko')),
+    [pins],
+  );
+
+  const selectSheet = (id: string) => {
+    setMode({ kind: 'view' });
+    go(`/p/${project.id}?sheet=${id}`);
+  };
+
+  if (!sheet) {
+    return (
+      <div class="page">
+        <div class="topbar">
+          <button class="back" type="button" onClick={() => go('/')}>
+            ‹ 목록
+          </button>
+          <span class="title">{project.name}</span>
+        </div>
+        <div class="empty">
+          <p>아직 도면이 없어요. 층별 평면도 그림이나 PDF를 넣어 주세요.</p>
+        </div>
+        <div class="bottombar">
+          <div class="inner">
+            <button class="btn btn-primary" type="button" onClick={() => go(`/p/${project.id}/sheets`)}>
+              도면 넣기
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  const placePin = async (x: number, y: number) => {
+    if (placingBusy.current) return;
+    placingBusy.current = true;
+    setMode({ kind: 'view' });
+    try {
+      const now = Date.now();
+      const pin: Pin = {
+        id: newId(),
+        projectId: project.id,
+        sheetId: sheet.id,
+        number: nextPinNumber(pins, sheet.id),
+        x,
+        y,
+        location: '',
+        memo: '',
+        createdAt: now,
+        updatedAt: now,
+      };
+      await putPin(pin);
+      setOpenPinId(pin.id);
+    } finally {
+      placingBusy.current = false;
+    }
+  };
+
+  const movePin = async (pinId: string, x: number, y: number) => {
+    if (placingBusy.current) return;
+    placingBusy.current = true;
+    setMode({ kind: 'view' });
+    try {
+      await updatePin(pinId, { x, y });
+      toast('핀을 옮겼어요');
+    } finally {
+      placingBusy.current = false;
+    }
+  };
+
+  const closePin = async () => {
+    await stopRef.current();
+    setOpenPinId(null);
+    if (props.pinParam) go(`/p/${project.id}?sheet=${sheet.id}`);
+  };
+
+  const removePin = async (pin: Pin) => {
+    const nPhoto = photoCount.get(pin.id) ?? 0;
+    const nAudio = audios.filter((a) => a.pinId === pin.id).length;
+    const extra = nPhoto || nAudio ? ` 사진 ${nPhoto}장·녹음 ${nAudio}개도 함께 지워져요.` : '';
+    const ok = await confirmDialog({
+      title: `핀 ${pin.number}번을 지울까요?`,
+      message: `되돌릴 수 없어요.${extra}`,
+      confirmLabel: '핀 지우기',
+      danger: true,
+    });
+    if (!ok) return;
+    await stopRef.current();
+    await deletePin(pin.id);
+    setOpenPinId(null);
+    toast(`핀 ${pin.number}번을 지웠어요`);
+  };
+
+  const hint =
+    mode.kind === 'place' ? '핀을 놓을 자리를 누르세요' : mode.kind === 'move' ? '핀을 옮길 새 자리를 누르세요' : sheetPins.length === 0 ? '두 손가락으로 키우고 줄일 수 있어요' : undefined;
+
+  return (
+    <div class="field-screen">
+      <div class="topbar">
+        <button class="back" type="button" onClick={() => go('/')} aria-label="점검 목록으로">
+          ‹ 목록
+        </button>
+        <span class="title">{project.name}</span>
+        <button class="btn btn-secondary btn-sm" type="button" onClick={() => setMode({ kind: 'menu' })}>
+          메뉴
+        </button>
+      </div>
+      <div class="tabs" role="tablist" aria-label="층">
+        {sheets.map((s) => {
+          const n = pins.filter((p) => p.sheetId === s.id).length;
+          return (
+            <button key={s.id} class="tab" role="tab" type="button" aria-selected={s.id === sheet.id} onClick={() => selectSheet(s.id)}>
+              {s.name}
+              {n > 0 && <span class="count num">{n}</span>}
+            </button>
+          );
+        })}
+      </div>
+      <div class="plan-wrap">
+        <PlanViewer
+          label={`${sheet.name} 도면`}
+          src={blobUrl(`sheet:${sheet.id}:${sheet.width}x${sheet.height}`, sheet.blob)}
+          width={sheet.width}
+          height={sheet.height}
+          resetKey={sheet.id}
+          pins={sheetPins.map((p) => ({ id: p.id, number: p.number, x: p.x, y: p.y, hasPhoto: (photoCount.get(p.id) ?? 0) > 0 }))}
+          selectedId={openPinId}
+          movingId={mode.kind === 'move' ? mode.pinId : null}
+          placing={mode.kind === 'place' || mode.kind === 'move'}
+          onPlace={(x, y) => (mode.kind === 'move' ? movePin(mode.pinId, x, y) : placePin(x, y))}
+          onPinTap={(id) => setOpenPinId(id)}
+          focus={focus}
+          hint={hint}
+        />
+      </div>
+      <div class="field-bottom">
+        {mode.kind === 'place' || mode.kind === 'move' ? (
+          <>
+            <span class="hint" style="flex:1;font-weight:600;color:var(--navy)">
+              {mode.kind === 'place' ? '도면에서 위치를 누르세요' : '새 위치를 누르세요'}
+            </span>
+            <button class="btn btn-secondary" type="button" onClick={() => setMode({ kind: 'view' })}>
+              그만두기
+            </button>
+          </>
+        ) : (
+          <>
+            <button class="btn btn-secondary" type="button" onClick={() => setMode({ kind: 'list' })}>
+              목록
+            </button>
+            <button class="btn btn-primary" type="button" onClick={() => setMode({ kind: 'place' })}>
+              + 핀 찍기
+            </button>
+          </>
+        )}
+      </div>
+
+      {openPin && (
+        <BottomSheet
+          title={`${sheet.name} · 핀 ${openPin.number}`}
+          onClose={closePin}
+          closeLabel={recBusy ? '멈추고 닫기' : '도면으로'}
+        >
+          <PinRecord
+            key={openPin.id}
+            pin={openPin}
+            sheet={sheets.find((s) => s.id === openPin.sheetId) ?? sheet}
+            photos={photos.filter((p) => p.pinId === openPin.id)}
+            audios={audios.filter((a) => a.pinId === openPin.id)}
+            locationSuggestions={locationSuggestions}
+            registerStop={(fn) => (stopRef.current = fn)}
+            onBusyChange={setRecBusy}
+          />
+          <div class="btn-row" style="margin-top:32px">
+            <button
+              class="btn btn-secondary"
+              type="button"
+              onClick={async () => {
+                await stopRef.current();
+                const id = openPin.id;
+                setOpenPinId(null);
+                setMode({ kind: 'move', pinId: id });
+              }}
+            >
+              핀 위치 옮기기
+            </button>
+            <button class="btn btn-danger" type="button" onClick={() => removePin(openPin)}>
+              핀 지우기
+            </button>
+          </div>
+        </BottomSheet>
+      )}
+
+      {mode.kind === 'list' && (
+        <BottomSheet title={`${sheet.name} 핀 ${sheetPins.length}개`} onClose={() => setMode({ kind: 'view' })}>
+          {sheetPins.length === 0 ? (
+            <p class="empty">아직 핀이 없어요. 「+ 핀 찍기」로 위치를 표시해 주세요.</p>
+          ) : (
+            <ul class="list">
+              {sheetPins.map((p) => (
+                <li key={p.id}>
+                  <button
+                    class="row-btn"
+                    type="button"
+                    onClick={() => {
+                      setMode({ kind: 'view' });
+                      setFocus({ id: p.id, nonce: Date.now() });
+                      setOpenPinId(p.id);
+                    }}
+                  >
+                    <span class="pin" style="position:static;margin:0;flex:none">
+                      {p.number}
+                    </span>
+                    <span class="main">
+                      <span class="name">{p.location || '위치 이름 없음'}</span>
+                      <span class="sub">
+                        사진 {photoCount.get(p.id) ?? 0}장{p.memo ? ` · ${p.memo.split('\n')[0]}` : ''}
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </BottomSheet>
+      )}
+
+      {mode.kind === 'menu' && (
+        <BottomSheet title="메뉴" onClose={() => setMode({ kind: 'view' })}>
+          <ul class="list">
+            <li>
+              <button class="row-btn" type="button" onClick={() => go(`/p/${project.id}/send`)}>
+                <span class="main">
+                  <span class="name">PC로 보내기</span>
+                  <span class="sub">기록 전체를 파일 하나로 만들어 PC로 옮겨요</span>
+                </span>
+                <span class="go">›</span>
+              </button>
+            </li>
+            <li>
+              <button class="row-btn" type="button" onClick={() => go(`/p/${project.id}/sheets`)}>
+                <span class="main">
+                  <span class="name">도면 넣기·고치기</span>
+                  <span class="sub">층 추가, 층 이름 고치기, 순서 바꾸기</span>
+                </span>
+                <span class="go">›</span>
+              </button>
+            </li>
+            <li>
+              <button class="row-btn" type="button" onClick={() => go(`/p/${project.id}/office`)}>
+                <span class="main">
+                  <span class="name">기록 전체 보기·내려받기</span>
+                  <span class="sub">사무실 화면 — 사진·표·핀 평면도 내려받기</span>
+                </span>
+                <span class="go">›</span>
+              </button>
+            </li>
+          </ul>
+        </BottomSheet>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,153 @@
+/**
+ * 보고서용 자료 정리 — 층·핀 순서, 사진·녹음 파일 이름, 표(CSV·복사용 HTML).
+ * 화면·캔버스와 무관한 순수 함수만 둔다.
+ */
+import { audioFileName, cleanForFileName, extFromMime, formatDateTime, makeUniquePaths, photoFileName } from './naming';
+import type { AudioNote, Photo, Pin, ProjectData, Sheet } from './types';
+
+export interface ReportPhoto {
+  photo: Photo;
+  /** 파일 이름만: 1층_03_남자화장실천장_1.jpg */
+  fileName: string;
+  /** 묶음 안 경로: 사진/1층/1층_03_남자화장실천장_1.jpg */
+  path: string;
+}
+
+export interface ReportAudio {
+  audio: AudioNote;
+  fileName: string;
+  path: string;
+}
+
+export interface ReportRow {
+  sheet: Sheet;
+  pin: Pin;
+  photos: ReportPhoto[];
+  audios: ReportAudio[];
+}
+
+export interface ReportSheet {
+  sheet: Sheet;
+  rows: ReportRow[];
+  /** 핀 평면도 그림 경로: 평면도/1층_핀평면도.png */
+  planPath: string;
+}
+
+export function buildReport(data: ProjectData): ReportSheet[] {
+  const photosByPin = groupBy(data.photos, (p) => p.pinId);
+  const audiosByPin = groupBy(data.audios, (a) => a.pinId);
+  const sheets = [...data.sheets].sort((a, b) => a.order - b.order || a.createdAt - b.createdAt);
+
+  const result: ReportSheet[] = [];
+  const pathSlots: { set(path: string): void; path: string }[] = [];
+  for (const sheet of sheets) {
+    const floor = cleanForFileName(sheet.name, 12) || '도면';
+    const rows: ReportRow[] = [];
+    const pins = data.pins.filter((p) => p.sheetId === sheet.id).sort((a, b) => a.number - b.number);
+    for (const pin of pins) {
+      const photos = (photosByPin.get(pin.id) ?? [])
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .map((photo, i): ReportPhoto => {
+          const fileName = photoFileName(sheet.name, pin.number, pin.location, i + 1, extFromMime(photo.mime, photo.origName));
+          return { photo, fileName, path: `사진/${floor}/${fileName}` };
+        });
+      const audios = (audiosByPin.get(pin.id) ?? [])
+        .sort((a, b) => a.createdAt - b.createdAt)
+        .map((audio, i): ReportAudio => {
+          const fileName = audioFileName(sheet.name, pin.number, pin.location, i + 1, extFromMime(audio.mime));
+          return { audio, fileName, path: `녹음/${floor}/${fileName}` };
+        });
+      for (const item of [...photos, ...audios]) {
+        pathSlots.push({
+          get path() {
+            return item.path;
+          },
+          set(path: string) {
+            item.path = path;
+            item.fileName = path.slice(path.lastIndexOf('/') + 1);
+          },
+        });
+      }
+      rows.push({ sheet, pin, photos, audios });
+    }
+    const rs: ReportSheet = { sheet, rows, planPath: `평면도/${floor}_핀평면도.png` };
+    pathSlots.push({
+      get path() {
+        return rs.planPath;
+      },
+      set(path: string) {
+        rs.planPath = path;
+      },
+    });
+    result.push(rs);
+  }
+  // 층 이름이 같거나 위치 이름이 겹쳐도 파일 이름이 겹치지 않게
+  const unique = makeUniquePaths(pathSlots.map((s) => s.path));
+  unique.forEach((p, i) => {
+    if (p !== pathSlots[i].path) pathSlots[i].set(p);
+  });
+  return result;
+}
+
+function groupBy<T>(items: T[], key: (t: T) => string): Map<string, T[]> {
+  const m = new Map<string, T[]>();
+  for (const it of items) {
+    const k = key(it);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k)!.push(it);
+  }
+  return m;
+}
+
+export const TABLE_HEADERS = ['층', '번호', '위치', '내용', '사진 수', '사진 파일 이름', '녹음 파일 이름', '가로 위치(%)', '세로 위치(%)', '기록 시각'];
+
+function rowValues(r: ReportRow): string[] {
+  return [
+    r.sheet.name,
+    String(r.pin.number),
+    r.pin.location,
+    r.pin.memo,
+    String(r.photos.length),
+    r.photos.map((p) => p.fileName).join('\n'),
+    r.audios.map((a) => a.fileName).join('\n'),
+    (r.pin.x * 100).toFixed(1),
+    (r.pin.y * 100).toFixed(1),
+    formatDateTime(r.pin.createdAt),
+  ];
+}
+
+function csvCell(v: string): string {
+  // "-누수 흔적", "=1+1" 처럼 = + - @ 로 시작하면 엑셀이 수식으로 읽는다 → 앞에 빈칸 하나(글자로 읽게)
+  const safe = /^[=+\-@\t\r]/.test(v) ? ` ${v}` : v;
+  return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+}
+
+/** 엑셀에서 한글이 깨지지 않게 BOM을 붙인 CSV */
+export function buildCsv(sheets: ReportSheet[]): Blob {
+  const lines = [TABLE_HEADERS.map(csvCell).join(',')];
+  for (const s of sheets) for (const r of s.rows) lines.push(rowValues(r).map(csvCell).join(','));
+  return new Blob(['﻿' + lines.join('\r\n') + '\r\n'], { type: 'text/csv;charset=utf-8' });
+}
+
+function esc(s: string): string {
+  return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+}
+
+const COPY_HEADERS = ['층', '번호', '위치', '내용', '사진 파일 이름'];
+
+/** 「표 복사」용: 한글·엑셀에 붙여넣을 HTML 표와 탭 구분 글자 */
+export function buildCopyTable(sheets: ReportSheet[], onlySheetId?: string): { html: string; text: string } {
+  const rows = sheets.filter((s) => !onlySheetId || s.sheet.id === onlySheetId).flatMap((s) => s.rows);
+  const cell = 'border:1px solid #000;padding:4px 6px;vertical-align:top';
+  const head = COPY_HEADERS.map((h) => `<th style="${cell};background:#e8e8e8">${esc(h)}</th>`).join('');
+  const body = rows
+    .map((r) => {
+      const vals = [r.sheet.name, String(r.pin.number), r.pin.location, r.pin.memo, r.photos.map((p) => p.fileName).join('\n')];
+      return `<tr>${vals.map((v) => `<td style="${cell}">${esc(v).replace(/\n/g, '<br>')}</td>`).join('')}</tr>`;
+    })
+    .join('');
+  const html = `<table style="border-collapse:collapse;font-family:'맑은 고딕',sans-serif;font-size:10pt"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+  const tsvCell = (v: string) => v.replace(/[\t\r\n]+/g, ' ');
+  const text = [COPY_HEADERS.join('\t'), ...rows.map((r) => [r.sheet.name, String(r.pin.number), r.pin.location, r.pin.memo, r.photos.map((p) => p.fileName).join(', ')].map(tsvCell).join('\t'))].join('\n');
+  return { html, text };
+}
