@@ -4,7 +4,7 @@
 import { useEffect, useMemo, useRef, useState } from 'preact/hooks';
 import { blobUrl, copyTable, saveFile } from '../lib/browser';
 import { applyNumbers, deleteAudio, deletePhoto, deletePin, updatePin, updateProject } from '../lib/db';
-import { buildAllZip, buildDocxBlob, buildPhotosZip, buildPlansZip, deliverableNames } from '../lib/deliverables';
+import { buildAllZip, buildDocxBlob, buildHwpxBlob, buildPhotosZip, buildPlansZip, deliverableNames } from '../lib/deliverables';
 import { formatDate, formatDuration } from '../lib/naming';
 import { renumberSheet } from '../lib/numbering';
 import { buildCopyTable, buildCsv, buildReport, type ReportRow } from '../lib/report';
@@ -39,7 +39,7 @@ export function OfficeView(props: { data: ProjectData; sheetParam: string | null
     document.getElementById(`pin-${selected}`)?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [selected]);
 
-  const download = async (kind: 'all' | 'photos' | 'plans' | 'docx' | 'csv') => {
+  const download = async (kind: 'all' | 'photos' | 'plans' | 'hwpx' | 'docx' | 'csv') => {
     if (kind === 'csv') {
       saveFile(buildCsv(report), names.csv);
       return;
@@ -49,6 +49,7 @@ export function OfficeView(props: { data: ProjectData; sheetParam: string | null
       if (kind === 'all') return buildAllZip(data, p);
       if (kind === 'photos') return buildPhotosZip(data, p);
       if (kind === 'plans') return buildPlansZip(data, p);
+      if (kind === 'hwpx') return buildHwpxBlob(data, report, p);
       return buildDocxBlob(data, report, p);
     });
     if (blob) {
@@ -127,8 +128,11 @@ export function OfficeView(props: { data: ProjectData; sheetParam: string | null
         <button class="btn btn-secondary" type="button" onClick={() => download('plans')}>
           핀 평면도
         </button>
+        <button class="btn btn-secondary" type="button" onClick={() => download('hwpx')}>
+          한글 사진대지(.hwpx)
+        </button>
         <button class="btn btn-secondary" type="button" onClick={() => download('docx')}>
-          한글용 표(.docx)
+          워드용 표(.docx)
         </button>
         <button class="btn btn-secondary" type="button" onClick={() => download('csv')}>
           엑셀용 표(.csv)
@@ -138,7 +142,7 @@ export function OfficeView(props: { data: ProjectData; sheetParam: string | null
         </button>
       </div>
       <p class="field-note" style="margin:-8px 0 16px">
-        사진 파일 이름은 「층_핀번호_위치_순번」이에요(예: 1층_03_남자화장실천장_1.jpg). 한글에서 「그림 넣기」로 여러 장을 한꺼번에 고르면 돼요.
+        한글 사진대지(.hwpx)는 한글에서 바로 열려요(층마다 핀 평면도와 사진 표). 사진 파일 이름은 「층_핀번호_위치_순번」이에요(예: 1층_03_남자화장실천장_1.jpg). 한글에서 「그림 넣기」로 여러 장을 한꺼번에 고르면 돼요.
       </p>
 
       <div class="tabs office-tabs" role="tablist" aria-label="층" style="padding-left:0;padding-right:0">

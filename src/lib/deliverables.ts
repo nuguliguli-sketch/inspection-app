@@ -3,10 +3,12 @@
  *   사진/<층>/<층_번호_위치_순번>.jpg   원본 사진(이름만 바꿈)
  *   평면도/<층>_핀평면도.png           핀 번호를 찍은 도면
  *   녹음/<층>/<층_번호_위치_녹음N>.webm
- *   점검표_<이름>.docx                한글에서 여는 표(작은 사진 포함)
+ *   사진대지_<이름>.hwpx              한글 2022에서 바로 여는 사진대지(평면도 + 표 + 사진)
+ *   점검표_<이름>.docx                워드(한컴오피스에서는 한워드)로 여는 같은 표
  *   점검표_<이름>.csv                 엑셀용 표
  */
-import { buildDocx, type DocxImage } from './docx';
+import { buildDocx, type DocxImage, type DocxInput } from './docx';
+import { buildHwpx } from './hwpx';
 import { renderPinnedPlan, resizeToJpeg } from './images';
 import { formatDate, projectFileStem } from './naming';
 import { buildCsv, buildReport, type ReportSheet } from './report';
@@ -21,6 +23,7 @@ export function deliverableNames(data: ProjectData) {
     all: `보고서자료_${stem}.zip`,
     photos: `원본사진_${stem}.zip`,
     plans: `핀평면도_${stem}.zip`,
+    hwpx: `사진대지_${stem}.hwpx`,
     docx: `점검표_${stem}.docx`,
     csv: `점검표_${stem}.csv`,
   };
@@ -76,7 +79,11 @@ export class NothingToExportError extends Error {
   }
 }
 
-export async function buildDocxBlob(data: ProjectData, fullReport: ReportSheet[], onProgress?: Progress, planBlobs?: Map<string, Blob>): Promise<Blob> {
+/**
+ * 표 문서(.docx)·사진대지(.hwpx)가 같이 쓰는 내용: 층마다 핀 평면도 + 표(작은 사진 포함).
+ * 사진을 줄이는 일이 가장 오래 걸리므로 「전부 받기」에서는 한 번만 만들어 두 문서에 같이 쓴다.
+ */
+export async function buildReportDoc(data: ProjectData, fullReport: ReportSheet[], onProgress?: Progress, planBlobs?: Map<string, Blob>): Promise<DocxInput> {
   const report = sheetsWithPins(fullReport);
   if (!report.length) throw new NothingToExportError();
   const empty = fullReport.filter((rs) => rs.rows.length === 0).map((rs) => rs.sheet.name);
@@ -91,7 +98,7 @@ export async function buildDocxBlob(data: ProjectData, fullReport: ReportSheet[]
     } catch {
       plan = undefined; // 도면을 못 그려도 표는 만든다
     }
-    onProgress?.('표 문서 만드는 중', ++done, totalPhotos);
+    onProgress?.('보고서 문서 만드는 중', ++done, totalPhotos);
     const rows = [];
     for (const r of rs.rows) {
       const images: DocxImage[] = [];
@@ -103,7 +110,7 @@ export async function buildDocxBlob(data: ProjectData, fullReport: ReportSheet[]
           // 브라우저가 못 여는 사진(HEIC 등) — 표에는 이름만 남기고 계속
           noPreview.push(p.fileName);
         }
-        onProgress?.('표 문서 만드는 중', ++done, totalPhotos);
+        onProgress?.('보고서 문서 만드는 중', ++done, totalPhotos);
       }
       rows.push({
         number: String(r.pin.number),
@@ -117,13 +124,26 @@ export async function buildDocxBlob(data: ProjectData, fullReport: ReportSheet[]
   }
   const pinCount = report.reduce((s, rs) => s + rs.rows.length, 0);
   const photoCount = totalPhotos - report.length;
-  const bytes = buildDocx({
+  return {
     title: `${data.project.name} 정기 점검 기록`,
     subtitle:
       `점검일 ${formatDate(data.project.date)} · 핀 ${pinCount}곳 · 사진 ${photoCount}장` + (empty.length ? `\n핀이 없는 층: ${empty.join(', ')}` : ''),
     sections,
-  });
-  return new Blob([bytes as BlobPart], { type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
+  };
+}
+
+const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+const HWPX_MIME = 'application/hwp+zip';
+const docxBlob = (doc: DocxInput) => new Blob([buildDocx(doc) as BlobPart], { type: DOCX_MIME });
+const hwpxBlob = (doc: DocxInput) => new Blob([buildHwpx(doc) as BlobPart], { type: HWPX_MIME });
+
+export async function buildDocxBlob(data: ProjectData, fullReport: ReportSheet[], onProgress?: Progress, planBlobs?: Map<string, Blob>): Promise<Blob> {
+  return docxBlob(await buildReportDoc(data, fullReport, onProgress, planBlobs));
+}
+
+/** 한글 2022에서 바로 여는 사진대지(.hwpx) */
+export async function buildHwpxBlob(data: ProjectData, fullReport: ReportSheet[], onProgress?: Progress, planBlobs?: Map<string, Blob>): Promise<Blob> {
+  return hwpxBlob(await buildReportDoc(data, fullReport, onProgress, planBlobs));
 }
 
 export async function buildPhotosZip(data: ProjectData, onProgress?: Progress): Promise<Blob> {
@@ -147,9 +167,10 @@ export async function buildAllZip(data: ProjectData, onProgress?: Progress): Pro
   const names = deliverableNames(data);
   const plans = await buildPlanImages(report, onProgress);
   const planBlobs = new Map(report.map((rs, i) => [rs.sheet.id, plans[i].data]));
-  const docx = await buildDocxBlob(data, fullReport, onProgress, planBlobs);
+  const doc = await buildReportDoc(data, fullReport, onProgress, planBlobs);
   const entries: ZipInput[] = [
-    { path: names.docx, data: docx },
+    { path: names.hwpx, data: hwpxBlob(doc) },
+    { path: names.docx, data: docxBlob(doc) },
     { path: names.csv, data: buildCsv(report) },
     ...plans,
     ...photoEntries(report),

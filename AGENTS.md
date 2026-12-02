@@ -19,8 +19,10 @@
 | `src/lib/naming.ts` | 층 이름 짐작, 파일 이름 `층_번호_위치_순번` |
 | `src/lib/numbering.ts` | 층마다 1부터, 다시 매기기, 가져올 때 충돌 정리 |
 | `src/lib/report.ts` | 보고서 순서·경로, CSV, 복사용 표 |
-| `src/lib/docx.ts` | 한글·워드용 .docx 직접 생성(합친 칸 없는 표, 맑은 고딕, 한글·숫자 자동 띄어쓰기 끔) |
-| `src/lib/deliverables.ts` | 사무실 내려받기 묶음(핀이 있는 층만) |
+| `src/lib/hwpx.ts` | **한글 2022에서 바로 여는 사진대지 .hwpx** 직접 생성(층마다 핀 평면도 + 표 번호·위치·내용·사진 파일 이름·사진, 제목 줄 반복, 쪽 넘김은 칸 단위) |
+| `src/lib/hwpx-header.xml` | hwpx 틀: 한글 2022가 저장한 견본 문서의 `Contents/header.xml` 그대로. 우리 글자·문단·테두리 모양(맑은 고딕)은 `hwpx.ts` 가 뒤에 덧붙인다 |
+| `src/lib/docx.ts` | 워드용 .docx 직접 생성(합친 칸 없는 표, 맑은 고딕, 한글·숫자 자동 띄어쓰기 끔). 한컴오피스에서는 한워드로 열림 |
+| `src/lib/deliverables.ts` | 사무실 내려받기 묶음(핀이 있는 층만). `buildReportDoc` 이 사진을 한 번만 줄여 hwpx·docx 가 같이 쓴다 |
 | `src/lib/images.ts` | 작은 그림, PDF → PNG(긴 변 4,000px, pdf.js 지연 로드), 핀 평면도 그리기 |
 | `src/lib/audio.ts` | 녹음(MediaRecorder), 말로 입력(Web Speech) |
 | `src/components/PlanViewer.tsx` | 확대·축소·끌기·톡(포인터 이벤트 직접 처리) |
@@ -47,6 +49,7 @@
    - 앱 안 브라우저 창에는 파일 고르기 도구가 없으므로 `test-fixtures/` 그림을 스크립트로 `input.files` 에 넣는다. 내려받기는 `/__dev_save?name=` 로 가로채 `test-output/` 에 저장해 바깥 프로그램으로 확인.
    - 다른 기기 흉내: `http://localhost:5180` 은 `127.0.0.1:5180` 과 저장소가 따로다.
 3. `test-output/` 의 zip은 파이썬 `zipfile.testzip()`·윈도우 `Expand-Archive` 로, docx는 한컴오피스 2022로 열어 본다.
+   - **사진대지(.hwpx)**: 개발 서버를 켠 채 `node scripts/hwpx-check.mjs` (휴대폰 → PC 흐름으로 시험 점검을 만들고 `test-output/hwpx-check/` 에 .hwpx·전부 받기 zip 저장) → 그 .hwpx 를 두 번 눌러 **한글 2022**로 열고 창 제목 끝이 「- 한글」인지(한워드 아님), 표·사진·평면도·쪽 넘김(사진 많은 칸)을 본다.
 4. `npm run build && npm run preview` 후 `node scripts/offline-check.mjs` — 실제 Edge로 인터넷 끊고 다시 열기.
 
 ## 알게 된 함정
@@ -54,7 +57,12 @@
 - 앱 안 브라우저 창(Claude 데스크톱)은 서비스 워커·클립보드 쓰기가 막혀 있다 → 오프라인은 Edge(Playwright)로, 복사는 예전 방식(execCommand)으로 되돌아가게 해 둠.
 - 서버가 `Vary: Origin` 을 붙이면 모듈 스크립트가 오프라인 저장본과 안 맞는다 → `caches.match(..., { ignoreVary: true })`.
 - 처음 설치 때 `controllerchange` 로 새로고침하면 첫 화면이 한 번 다시 뜬다 → 업데이트를 누른 경우에만 새로고침.
-- 한글 2022는 .docx 를 직접 열지 않고 **한워드**로 넘긴다(표·사진은 그대로). 한글에서 바로 여는 건 .hwpx 가 필요.
+- 한글 2022는 .docx 를 직접 열지 않고 **한워드**로 넘긴다(표·사진은 그대로). 한글에서 바로 여는 건 .hwpx → `hwpx.ts`.
+- hwpx: 표 뒤에 빈 문단을 두면 표가 쪽 끝에 닿을 때 빈 문단만 다음 쪽으로 가서 **빈 쪽**이 생긴다 → 표 다음은 바로 다음 층 제목(쪽 나눔).
+- hwpx: 줄 배치 정보(`linesegarray`)는 빼도 한글 2022가 열 때 다시 계산한다. 문단 여백은 `hp:case` 값의 **두 배**를 `hp:default` 에 적는 게 한글 방식.
+- hwpx 틀을 바꿀 땐 한글 2022로 빈 문서를 .hwpx 로 저장해 `Contents/header.xml` 을 `src/lib/hwpx-header.xml` 로 바꾸고 `npm test`(개수·id 검사). 사용자 이름이 들어가는 `content.hpf` 는 틀로 쓰지 않는다(코드가 만듦).
+- 한글 자동화(COM `HWPFrame.HwpObject`)로 견본을 만들면 그림 넣기·저장 때 **보안 승인 창**이 뜬다(보안 모듈 미등록) → 화면에서 허용. PowerShell 5.1 스크립트에 한글이 있으면 **UTF-8 BOM** 으로 저장해야 한다. 한글 창은 다른 모니터에 열릴 수 있다.
+- `@types/node` 가 없다 → `tests/` 에서 `node:fs` 등을 쓰면 `tsc` 가 실패한다(실제 파일 확인은 `scripts/` 로).
 - docx 에 `autoSpaceDE/DN` 을 끄지 않으면 한컴에서 "지하 1 층"처럼 벌어진다.
 - 이 노트북의 `python3` 는 스토어 빈 바로가기(멈춤) — 파이썬은 `C:/work/modeling/.venv/Scripts/python.exe`.
 - `sed` 로 두 번 빠르게 고치면 Vite 개발 서버가 두 번째 변경을 놓칠 수 있다 → `touch` 로 다시 알림.
